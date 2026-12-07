@@ -60,15 +60,14 @@ window.GM.xmlHttpRequest = function(details) {
             return;
         }
 
-        if (response.error && details.onerror) {
-            details.onerror(response);
-        } else if (response.status >= 200 && response.status < 300 && details.onload) {
+        // Like Tampermonkey: onerror is for requests that got no response at all.
+        // A response with an HTTP error status still goes to onload, so callers
+        // can report the status.
+        const gotResponse = response && !response.error && response.status > 0;
+        if (gotResponse && details.onload) {
             details.onload(response);
-        } else if (details.onerror) {
-            details.onerror(response);
-        } else if (details.onload) {
-            // GM.xmlHttpRequest calls onload even for HTTP errors
-            details.onload(response);
+        } else if (!gotResponse && details.onerror) {
+            details.onerror(response || { status: 0, statusText: 'No response', responseText: '', error: 'No response' });
         }
     });
 };

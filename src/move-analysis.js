@@ -680,6 +680,8 @@
                 font-weight: 600;
                 gap: 6px;
                 margin: 2px 6px;
+                min-width: 0;
+                overflow-wrap: anywhere;
                 padding: 3px 6px;
                 white-space: normal;
             }
@@ -733,6 +735,28 @@
         return `${pullRequestInfo.owner}/${pullRequestInfo.repository}#${pullRequestInfo.pullRequestNumber}`;
     }
 
+    // GitHub has moved the base/head commit ids around inside the embedded page
+    // data more than once, so every known location is tried, newest first.
+    function getRevisionFromPayload(payload) {
+        const changesRoute = payload?.pullRequestsChangesRoute;
+        const candidates = [
+            changesRoute?.comparison?.fullDiff,
+            changesRoute?.pullRequest?.comparison,
+            changesRoute?.comparison,
+            payload?.pullRequestsLayoutRoute?.pullRequest,
+            payload?.diffEntryData,
+            payload?.pullRequest
+        ];
+        for (const candidate of candidates) {
+            const head = candidate?.headOid || candidate?.headSha || candidate?.headRefOid;
+            if (head) {
+                const base = candidate.baseOid || candidate.baseSha || candidate.baseRefOid;
+                return `${base || ''}:${head}`;
+            }
+        }
+        return null;
+    }
+
     function getMoveAnalysisRevision(pullRequestInfo) {
         const pullRequestPath = new URL(pullRequestInfo.baseUrl).pathname;
         const scripts = document.querySelectorAll('react-app script[data-target="react-app.embeddedData"]');
@@ -747,14 +771,7 @@
             if (!cached || cached.text !== text) {
                 let revision = null;
                 try {
-                    const payload = JSON.parse(text).payload;
-                    const pullRequest = payload?.pullRequest;
-                    const diff = payload?.diffEntryData;
-                    const head = diff?.headOid || diff?.headSha || pullRequest?.headRefOid;
-                    const base = diff?.baseOid || diff?.baseSha || pullRequest?.baseRefOid;
-                    if (head) {
-                        revision = `${base || ''}:${head}`;
-                    }
+                    revision = getRevisionFromPayload(JSON.parse(text).payload);
                 } catch (error) {
                     console.error('Better GitHub: Could not read pull request revision data:', error);
                 }
@@ -975,7 +992,7 @@
             fileRegion.querySelectorAll('[data-diff-side][data-line-number]').forEach(lineCell => {
                 const side = lineCell.getAttribute('data-diff-side');
                 const lineNumber = lineCell.getAttribute('data-line-number');
-                const row = lineCell.closest('tr.diff-line-row');
+                const row = getMoveDiffRow(lineCell);
                 if (side && lineNumber && row) {
                     rowMap.set(`${side}:${lineNumber}`, row);
                 }
@@ -1012,12 +1029,26 @@
         const lineCell = fileRegion.querySelector(
             `[data-diff-side="${side}"][data-line-number="${lineNumber}"]`
         );
-        return lineCell ? lineCell.closest('tr.diff-line-row') : null;
+        return lineCell ? getMoveDiffRow(lineCell) : null;
+    }
+
+    // GitHub's diff class names are hashed CSS-module names that change between
+    // deployments (tr.diff-line-row became tr.diffLineRow__<hash>), so rows and
+    // cells are located through the data-diff-* attributes, with the older class
+    // names kept as fallbacks.
+    function getMoveDiffRow(lineCell) {
+        return lineCell.closest('tr');
+    }
+
+    function getMoveContentCell(row, side) {
+        return row.querySelector(`td[data-diff-cell="text"][data-diff-side="${side}"]`)
+            || row.querySelector(side === 'left' ? '.left-side-diff-cell' : '.right-side-diff-cell')
+            || row.querySelector(`.diff-text-cell[data-diff-side="${side}"]`);
     }
 
     function getMoveSideCells(row, side) {
         const cells = Array.from(row.querySelectorAll(`[data-diff-side="${side}"]`));
-        const contentCell = row.querySelector(side === 'left' ? '.left-side-diff-cell' : '.right-side-diff-cell');
+        const contentCell = getMoveContentCell(row, side);
         if (contentCell && !cells.includes(contentCell)) {
             cells.push(contentCell);
         }
@@ -1109,13 +1140,11 @@
         const annotationSelector = `[data-better-github-move-id="${range.id}"][data-better-github-move-side="${sideName}"]`;
         const targetSideName = sideName === 'source' ? 'destination' : 'source';
         const targetSide = range[targetSideName];
-        const contentCell = row.querySelector(
-            diffSide === 'left' ? '.left-side-diff-cell' : '.right-side-diff-cell'
-        ) || row.querySelector(
-            `.diff-text-cell[data-diff-side="${diffSide}"]`
-        ) || Array.from(row.querySelectorAll(`[data-diff-side="${diffSide}"]`)).find(
-            element => !element.hasAttribute('data-line-number')
-        ) || row.lastElementChild;
+        const contentCell = getMoveContentCell(row, diffSide)
+            || Array.from(row.querySelectorAll(`[data-diff-side="${diffSide}"]`)).find(
+                element => !element.hasAttribute('data-line-number')
+            )
+            || row.lastElementChild;
         if (!contentCell) {
             return false;
         }
